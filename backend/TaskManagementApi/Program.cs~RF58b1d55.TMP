@@ -1,0 +1,110 @@
+using Microsoft.EntityFrameworkCore;
+using TaskManagementApi.Data;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Yarp.ReverseProxy.Transforms;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// 1. Add CORS Policy
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("CorsPolicy", policy =>
+    {
+        policy.WithOrigins("http://localhost:3000") // 💡 Your frontend domain
+              .AllowAnyHeader()
+              .AllowAnyMethod()
+              .AllowCredentials(); // 🛡️ MANDATORY for HttpOnly cookie swapping
+    });
+});
+
+// 2. Add DbContext with SQLite
+builder.Services.AddDbContext<AppDbContext>(options =>
+    options.UseSqlite(builder.Configuration.GetConnectionString("DefaultConnection")));
+
+// 1. Add Cookie Authentication (Server-Side Storage)
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(options =>
+    {
+        options.Cookie.Name = "__Host-TaskApp-BFF";
+        options.Cookie.HttpOnly = true;         // 🛡️ Hidden from JavaScript XSS vectors
+        options.Cookie.SecurePolicy = CookieSecurePolicy.Always; // Requires HTTPS
+        options.Cookie.SameSite = SameSiteMode.Strict; // Blocks CSRF attacks
+        options.ExpireTimeSpan = TimeSpan.FromMinutes(60);
+        options.SlidingExpiration = true;
+
+        // Block automatic redirects for API calls; return 401 instead of a login page HTML redirect
+        options.Events.OnRedirectToLogin = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return Task.CompletedTask;
+        };
+    });
+
+// 2. Add YARP Reverse Proxy Services to intercept and append tokens
+builder.Services.AddReverseProxy()
+    .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"))
+    .AddTransforms(builderContext =>
+    {
+        builderContext.AddRequestTransform(async transformContext =>
+        {
+            // Extract the user identity established by our cookie framework
+            var user = transformContext.HttpContext.User;
+            if (user.Identity?.IsAuthenticated == true)
+            {
+                // In a complete OIDC setup, retrieve your stored token from cache:
+                // var accessToken = await transformContext.HttpContext.GetTokenAsync("access_token");
+
+                string mockJwtToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."; // Target internal token
+                transformContext.ProxyRequest.Headers.Authorization =
+                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", mockJwtToken);
+            }
+        });
+    });
+
+builder.Services.AddControllers();
+builder.Services.AddOpenApi();
+builder.Services.AddEndpointsApiExplorer();
+
+var app = builder.Build();
+
+// Configure the HTTP request pipeline.
+if (app.Environment.IsDevelopment())
+{
+    app.MapOpenApi();
+    app.UseSwaggerUI(c =>
+    {
+        c.SwaggerEndpoint("/openapi/v1.json", "Task Management API V1");
+    });
+}
+
+app.UseHttpsRedirection();
+
+// Use CORS before Authorization
+app.UseCors("CorsPolicy");
+
+// 3. Enforce the Security Pipeline order
+app.UseAuthentication();
+app.UseAuthorization();
+
+app.MapControllers();
+app.MapReverseProxy(); // Maps proxy rules
+
+using (var scope = app.Services.CreateScope())
+{
+    var services = scope.ServiceProvider;
+    try
+    {
+        var context = services.GetRequiredService<AppDbContext>(); // Use your actual DbContext name
+
+        // 🛡️ This creates the file AND all tables matching your DbSet properties immediately
+        context.Database.EnsureCreated();
+
+        Console.WriteLine("--> Database initialized and tables verified successfully!");
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"--> Error initializing database: {ex.Message}");
+    }
+}
+
+app.Run();

@@ -1,0 +1,31 @@
+# === Learning/OS Junk ===
+.DS_Store
+Thumbs.db
+*.log
+
+# === .NET Backend Backend ===
+bin/
+obj/
+*.user
+*.suo
+*.sln.docstates
+# Ignore the local SQLite database file so you don't overwrite evaluator data
+backend/TaskManagementApi/tasks.db
+backend/TaskManagementApi/tasks.db-journal
+
+# === React Frontend ===
+node_modules/
+frontend/task-manager-ui/node_modules/
+dist/
+build/
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+.eslintcache
+
+# === IDEs and Editors ===
+.idea/
+.vscode/
+*.swp
+*.swo
